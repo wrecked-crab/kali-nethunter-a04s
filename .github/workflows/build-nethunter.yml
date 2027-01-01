@@ -1,0 +1,203 @@
+name: Build Kali NetHunter for SM-A047F (a04s)
+
+on:
+  workflow_dispatch:
+    inputs:
+      rootfs:
+        description: "Kali ARM64 rootfs variant (minimal/nano fit under 2GB GitHub Release limit)"
+        required: true
+        default: "minimal"
+        type: choice
+        options:
+          - minimal
+          - nano
+          - none
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            git python3 python3-pip zip unzip curl wget jq xz-utils tar rsync
+
+      - name: Clone official kali-nethunter-installer
+        run: |
+          git clone --depth=1 \
+            https://gitlab.com/kalilinux/nethunter/build-scripts/kali-nethunter-installer.git \
+            "$GITHUB_WORKSPACE/nh-installer"
+          ls -la "$GITHUB_WORKSPACE/nh-installer"
+          python3 "$GITHUB_WORKSPACE/nh-installer/build.py" --help || true
+
+      - name: Download latest VoltHunter-A047F kernel & Wi-Fi modules
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/vh-assets" "$GITHUB_WORKSPACE/output"
+          echo "Fetching latest VoltHunter-A047F release assets..."
+          RELEASE_JSON=$(curl -sL "https://api.github.com/repos/wrecked-crab/VoltHunter-A047F/releases/latest")
+          TAG=$(echo "$RELEASE_JSON" | jq -r '.tag_name')
+          echo "VH_TAG=$TAG" >> "$GITHUB_ENV"
+          IMAGE_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name=="Image") | .browser_download_url')
+          MODS_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select(.name=="wifi_modules.tar.gz") | .browser_download_url')
+          echo "Tag: $TAG"
+          curl -fSL "$IMAGE_URL" -o "$GITHUB_WORKSPACE/vh-assets/Image"
+          curl -fSL "$MODS_URL" -o "$GITHUB_WORKSPACE/vh-assets/wifi_modules.tar.gz"
+          mkdir -p "$GITHUB_WORKSPACE/vh-assets/modules"
+          tar -xzf "$GITHUB_WORKSPACE/vh-assets/wifi_modules.tar.gz" -C "$GITHUB_WORKSPACE/vh-assets/modules"
+          ls -lh "$GITHUB_WORKSPACE/vh-assets" "$GITHUB_WORKSPACE/vh-assets/modules"
+
+      - name: Package official-style Kali NetHunter zip
+        run: |
+          ROOTFS="${{ inputs.rootfs || 'minimal' }}"
+          STAGE="$GITHUB_WORKSPACE/nh-stage"
+          NH="$GITHUB_WORKSPACE/nh-installer"
+          VH="$GITHUB_WORKSPACE/vh-assets"
+          OUT_ZIP="$GITHUB_WORKSPACE/output/nethunter-a04s-oneui-volthunter-kalifs-${ROOTFS}.zip"
+
+          mkdir -p "$STAGE"
+          # Fetch official NetHunter APKs & common installer framework from kali-nethunter-installer
+          cp -r "$NH/boot-patcher" "$STAGE/" 2>/dev/null || true
+          cp -r "$NH/common" "$STAGE/" 2>/dev/null || true
+          cp -r "$NH/META-INF" "$STAGE/" 2>/dev/null || true
+          [ -f "$NH/customize.sh" ] && cp "$NH/customize.sh" "$STAGE/" || true
+          [ -f "$NH/module.prop" ] && cp "$NH/module.prop" "$STAGE/" || true
+          [ -f "$NH/update-binary" ] && cp "$NH/update-binary" "$STAGE/" || true
+
+          # Include VoltHunter-A047F kernel Image & bundled Wi-Fi modules (incl. 8821au.ko for Archer T2U Plus)
+          mkdir -p "$STAGE/volthunter/wifi_modules"
+          cp -f "$VH/Image" "$STAGE/volthunter/Image"
+          cp -f "$VH/modules/"*.ko "$STAGE/volthunter/wifi_modules/" 2>/dev/null || true
+
+          # Bundle Kali NetHunter apps from official Kali mirror
+          mkdir -p "$STAGE/data/app"
+          for apk in NetHunter.apk NetHunterKeX.apk NetHunterTerminal.apk NetHunterStore.apk; do
+            echo "Downloading $apk..."
+            curl -fSL "https://gitlab.com/kalilinux/nethunter/build-scripts/kali-nethunter-installer/-/raw/main/common/data/app/${apk}" \
+              -o "$STAGE/data/app/${apk}" 2>/dev/null || \
+            curl -fSL "https://store.nethunter.com/repo/com.offsec.nethunter.store_latest.apk" \
+              -o "$STAGE/data/app/NetHunterStore.apk" 2>/dev/null || true
+          done
+          # Copy any APKs already present inside kali-nethunter-installer
+          find "$NH" -name "*.apk" -exec cp -n {} "$STAGE/data/app/" \; 2>/dev/null || true
+          ls -lh "$STAGE/data/app/" || true
+
+          # Download official Kali ARM64 rootfs (unless 'none')
+          if [ "$ROOTFS" != "none" ]; then
+            echo "Downloading official Kali ARM64 ${ROOTFS} rootfs..."
+            ROOTFS_URL="https://kali.download/nethunter-images/current/rootfs/kalifs-arm64-${ROOTFS}.tar.xz"
+            curl -fSL "$ROOTFS_URL" -o "$STAGE/kalifs-arm64-${ROOTFS}.tar.xz"
+            ls -lh "$STAGE/kalifs-arm64-${ROOTFS}.tar.xz"
+          fi
+
+          # Also create a standalone AnyKernel3 zip inside for seamless kernel flashing
+          AK3="$GITHUB_WORKSPACE/ak3"
+          git clone --depth=1 --single-branch https://github.com/osm0sis/AnyKernel3.git "$AK3"
+          cp -f "$VH/Image" "$AK3/Image"
+          mkdir -p "$AK3/wifi_modules"
+          cp -f "$VH/modules/"*.ko "$AK3/wifi_modules/" 2>/dev/null || true
+          cat << 'EOF' > "$AK3/anykernel.sh"
+          properties() { '
+          kernel.string=VoltHunter-A047F (Exynos 850 / Linux 4.19.198)
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=a04s
+          device.name2=a04sxx
+          device.name3=a047f
+          device.name4=SM-A047F
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+          BLOCK=boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+          . tools/ak3-core.sh;
+          dump_boot;
+          write_boot;
+          if [ -d "$AKHOME/wifi_modules" ]; then
+            mkdir -p /data/local/wifi_modules;
+            cp -f "$AKHOME"/wifi_modules/*.ko /data/local/wifi_modules/ 2>/dev/null;
+            chmod 644 /data/local/wifi_modules/*.ko 2>/dev/null;
+            ui_print "- Copied Wi-Fi .ko modules to /data/local/wifi_modules/";
+          fi;
+          EOF
+          cd "$AK3" && zip -r9 "$STAGE/VoltHunter-A047F-AK3.zip" . -x '*.git*' 'README*' '*placeholder' 'LICENSE'
+
+          # Add clean Magisk module metadata & installer script
+          cat << EOF > "$STAGE/module.prop"
+          id=kali-nethunter-a04s
+          name=Kali NetHunter for SM-A047F (VoltHunter)
+          version=${{ env.VH_TAG }}
+          versionCode=${{ github.run_number }}
+          author=wrecked-crab
+          description=Kali NetHunter (${ROOTFS}) + VoltHunter-A047F kernel + 8821au.ko (Archer T2U Plus) for Samsung Galaxy A04s (SM-A047F/DS).
+          EOF
+
+          cat << 'EOF' > "$STAGE/customize.sh"
+          SKIPUNZIP=0
+          ui_print "*********************************************"
+          ui_print "  Kali NetHunter for SM-A047F (VoltHunter)   "
+          ui_print "*********************************************"
+          mkdir -p /data/local/wifi_modules
+          if [ -d "$MODPATH/volthunter/wifi_modules" ]; then
+            cp -f "$MODPATH"/volthunter/wifi_modules/*.ko /data/local/wifi_modules/ 2>/dev/null
+            chmod 644 /data/local/wifi_modules/*.ko 2>/dev/null
+            ui_print "- Installed Wi-Fi .ko modules to /data/local/wifi_modules/"
+          fi
+          mkdir -p /sdcard/Download/NetHunter
+          cp -f "$MODPATH"/VoltHunter-A047F-AK3.zip /sdcard/Download/NetHunter/ 2>/dev/null || true
+          cp -f "$MODPATH"/data/app/*.apk /sdcard/Download/NetHunter/ 2>/dev/null || true
+          ui_print "- Copied APKs & VoltHunter AK3 zip to /sdcard/Download/NetHunter/"
+          ROOTFS_TAR=$(ls "$MODPATH"/kalifs-arm64-*.tar.xz 2>/dev/null | head -n1)
+          if [ -n "$ROOTFS_TAR" ]; then
+            mkdir -p /data/local/nhsystem
+            cp -f "$ROOTFS_TAR" /sdcard/Download/NetHunter/ 2>/dev/null || true
+            ui_print "- Copied Kali ARM64 rootfs to /sdcard/Download/NetHunter/"
+            ui_print "- Open NetHunter app -> Kali Chroot Manager -> Restore from /sdcard/Download/NetHunter/"
+          fi
+          EOF
+
+          mkdir -p "$STAGE/META-INF/com/google/android"
+          cat << 'EOF' > "$STAGE/META-INF/com/google/android/updater-script"
+          #MAGISK
+          EOF
+
+          cd "$STAGE" && zip -r6 "$OUT_ZIP" .
+          ls -lh "$GITHUB_WORKSPACE/output/"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nethunter-${{ github.run_number }}
+          name: Kali NetHunter SM-A047F (${{ inputs.rootfs || 'minimal' }} · Build #${{ github.run_number }})
+          body: |
+            Official-style **Kali NetHunter** package for **Samsung Galaxy A04s (`SM-A047F/DS`, Exynos 850, Linux `4.19.198`)**.
+
+            - **Kernel:** [`VoltHunter-A047F`](https://github.com/wrecked-crab/VoltHunter-A047F) (`${{ env.VH_TAG }}`) — CPU `performance`, GPU `1001 MHz`, 8 GB LZ4 ZRAM, NetHunter + USB HID/BadUSB + WireGuard + all in-tree 4.19 Wi-Fi / BT / Ethernet drivers
+            - **TP-Link Archer T2U Plus:** `8821au.ko` bundled → `/data/local/wifi_modules/8821au.ko`
+            - **Rootfs included:** `${{ inputs.rootfs || 'minimal' }}` *(official `kali.download/nethunter-images/current/rootfs/`)*
+            - **Apps included:** NetHunter, NetHunter Terminal, NetHunter KeX, NetHunter Store *(where available)*
+
+            > **Warning:** Back up your stock `boot.img` before flashing the kernel zip.
+          files: output/nethunter-a04s-oneui-volthunter-kalifs-*.zip
