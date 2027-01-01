@@ -101,7 +101,7 @@ jobs:
           # Download official Kali ARM64 rootfs (unless 'none')
           if [ "$ROOTFS" != "none" ]; then
             echo "Downloading official Kali ARM64 ${ROOTFS} rootfs..."
-            ROOTFS_URL="https://kali.download/nethunter-images/current/rootfs/kalifs-arm64-${ROOTFS}.tar.xz"
+            ROOTFS_URL="https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-${ROOTFS}-arm64.tar.xz"
             curl -fSL "$ROOTFS_URL" -o "$STAGE/kalifs-arm64-${ROOTFS}.tar.xz"
             ls -lh "$STAGE/kalifs-arm64-${ROOTFS}.tar.xz"
           fi
