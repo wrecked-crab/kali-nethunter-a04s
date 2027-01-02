@@ -236,14 +236,24 @@ jobs:
           EOF
           cd "$AK3" && zip -r9 "$STAGE/VoltHunter-A047F-AK3.zip" . -x '*.git*' 'README*' '*placeholder' 'LICENSE'
 
-          # ===== NETRUNNER APKS =====
+          # ===== NETRUNNER APKS (latest from official NetHunter Store index) =====
           mkdir -p "$STAGE/data/app"
-          for apk in NetHunter.apk NetHunterKeX.apk NetHunterTerminal.apk NetHunterStore.apk; do
-            echo "Downloading $apk..."
-            curl -fSL "https://gitlab.com/kalilinux/nethunter/build-scripts/kali-nethunter-installer/-/raw/main/common/data/app/${apk}" \
-              -o "$STAGE/data/app/${apk}" 2>/dev/null || \
-            curl -fSL "https://store.nethunter.com/repo/com.offsec.nethunter.store_latest.apk" \
-              -o "$STAGE/data/app/NetHunterStore.apk" 2>/dev/null || true
+          STORE_INDEX=$(curl -fsSL "https://store.nethunter.com/repo/index.xml")
+          declare -A NH_APKS=(
+            ["com.offsec.nethunter"]="NetHunter.apk"
+            ["com.offsec.nethunter.kex"]="NetHunterKeX.apk"
+            ["com.offsec.nhterm"]="NetHunterTerminal.apk"
+            ["com.offsec.nethunter.store"]="NetHunterStore.apk"
+          )
+          for pkg in "${!NH_APKS[@]}"; do
+            OUT_NAME="${NH_APKS[$pkg]}"
+            APK_FILE=$(echo "$STORE_INDEX" | grep -oE "${pkg}_[0-9]+\.apk" | sort -V | tail -1)
+            if [ -n "$APK_FILE" ]; then
+              echo "Downloading $APK_FILE -> $OUT_NAME..."
+              curl -fSL "https://store.nethunter.com/repo/${APK_FILE}" -o "$STAGE/data/app/${OUT_NAME}" || true
+            else
+              echo "WARNING: no APK found for $pkg in store index"
+            fi
           done
           find "$NH" -name "*.apk" -exec cp -n {} "$STAGE/data/app/" \; 2>/dev/null || true
           ls -lh "$STAGE/data/app/" || true
@@ -280,7 +290,7 @@ jobs:
               echo "Error: curl or wget required"
               exit 1
             fi
-            TOOL_EOF
+          TOOL_EOF
             # Inject the detected NH_VERSION into the script
             sed -i "s|\${NH_VERSION:-current}|${{ env.NH_VERSION }}|g" "$STAGE/nethunter-tools/download-rootfs.sh"
             chmod +x "$STAGE/nethunter-tools/download-rootfs.sh"
@@ -317,7 +327,7 @@ jobs:
                 echo "Usage: $0 {start|stop|shell}"
                 ;;
             esac
-            TOOL_EOF
+          TOOL_EOF
             chmod +x "$STAGE/nethunter-tools/chroot-manager.sh"
 
             cat << 'TOOL_EOF' > "$STAGE/nethunter-tools/load-wifi.sh"
@@ -329,14 +339,14 @@ jobs:
               echo "Module not found at $MODULE"
               echo "Flash the Magisk module first, or copy 8821au.ko to /data/local/wifi_modules/"
             fi
-            TOOL_EOF
+          TOOL_EOF
             chmod +x "$STAGE/nethunter-tools/load-wifi.sh"
 
             cat << 'TOOL_EOF' > "$STAGE/nethunter-tools/nethunter-boot.sh"
             #!/system/bin/sh
             /data/local/wifi_modules/8821au.ko 2>/dev/null && insmod /data/local/wifi_modules/8821au.ko
             echo "NetHunter boot hooks executed"
-            TOOL_EOF
+          TOOL_EOF
             chmod +x "$STAGE/nethunter-tools/nethunter-boot.sh"
 
             cat << 'TOOL_EOF' > "$STAGE/nethunter-tools/README.txt"
@@ -350,7 +360,7 @@ jobs:
 
             Usage: sh <script> [args]
             Run from Termux, ADB shell, or Terminal app with root.
-            TOOL_EOF
+          TOOL_EOF
 
             ls -la "$STAGE/nethunter-tools/"
           fi
