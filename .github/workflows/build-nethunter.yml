@@ -369,7 +369,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: nethunter-${{ github.run_number }}
-          name: Kali NetHunter SM-A047F Magisk Module (NH ${{ env.NH_VERSION }} · bundled: ${{ inputs.rootfs_bundled || 'none' }} · Build #${{ github.run_number }})
+          name: "Kali NetHunter SM-A047F Magisk Module (NH ${{ env.NH_VERSION }} · bundled: ${{ inputs.rootfs_bundled || 'none' }} · Build #${{ github.run_number }})"
           body: |
             **Kali NetHunter Magisk Module** for **Samsung Galaxy A04s (`SM-A047F/DS`, Exynos 850, Linux `4.19.198`)**.
 
